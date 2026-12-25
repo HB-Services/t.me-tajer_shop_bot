@@ -61,10 +61,16 @@ export default async function handler(req, res) {
       })
     });
     const data = await r.json();
-    reply = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || reply;
-    history.push({ role: 'model', parts: [{ text: reply }] });
-    histories.set(chatId, history.slice(-20));
-  } catch (e) {}
+    if (!r.ok) {
+      reply = 'خطأ من Gemini: ' + r.status + '\n' + (data.error?.message || JSON.stringify(data));
+    } else {
+      reply = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || reply;
+      history.push({ role: 'model', parts: [{ text: reply }] });
+      histories.set(chatId, history.slice(-20));
+    }
+  } catch (e) {
+    reply = 'خطأ في الاتصال: ' + e.message;
+  }
 
   await sendMessage(chatId, reply);
   return res.status(200).end();
