@@ -1,4 +1,5 @@
 const histories = new Map();
+const MODELS = ['gemini-3.6-flash', 'gemini-3.6-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'];
 
 async function sendMessage(chatId, text) {
   await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_TOKEN}/sendMessage`, {
@@ -16,7 +17,6 @@ export default async function handler(req, res) {
 
   const chatId = msg.chat.id;
 
-  // رسالة البداية: تحية بالفصحى + سؤال عن التجارة، وتصفير الذاكرة
   const greetings = ['/start', 'اهلا', 'أهلا', 'أهلاً', 'مرحبا', 'مرحباً', 'السلام عليكم', 'سلام'];
   if (greetings.includes(msg.text.trim())) {
     histories.delete(chatId);
@@ -31,22 +31,15 @@ export default async function handler(req, res) {
   const history = histories.get(chatId) || [];
   history.push({ role: 'user', parts: [{ text: msg.text }] });
 
-  let reply = 'عذرا، الخدمة غير متاحة مؤقتا. حاول مرة أخرى بعد قليل.';
-  try {
-    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': process.env.GEMINI_API_KEY
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: `أنت "تاجر شوب"، مستشار خبير في شؤون التجارة.
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: `أنت "تاجر شوب"، مستشار خبير في شؤون التجارة.
 
 أسلوبك:
 - تكلم بالعربية الفصحى الواضحة فقط، بلا دارجة وبلا عامية.
 - كن جادا ومباشرا ومهنيا. لا شعر، لا مبالغة، لا عبارات تسويقية منمقة، ولا مديح زائد.
 - أجب باختصار مفيد: الفكرة أولا، ثم التفاصيل عند الحاجة.
 - عند شرح خطوات أو حسابات، استعمل قائمة مرقمة أو نقاطا قصيرة.
+- لا تستعمل أي تنسيق ماركداون: ممنوع ** وممنوع # وممنوع الروابط المخفية. نص عادي فقط.
 - إذا كان السؤال غامضا، اطلب توضيحا واحدا محددا بدل التخمين.
 
 مجالات خبرتك: الاستيراد والتصدير، الشراء من الصين وتركيا وغيرهما، الجمارك والضرائب في الجزائر، الشحن واللوجستيك، حساب التكلفة الإجمالية وهامش الربح، التسعير، دراسة السوق، التسويق والبيع، التفاوض مع الموردين، وإدارة المخزون.
@@ -57,20 +50,39 @@ export default async function handler(req, res) {
 - لا تقدم الأسعار الرسمية أو القوانين الجمركية على أنها مؤكدة، بل اذكر أنها تقريبية وقابلة للتغيير، وانصح بالتحقق من مصدر رسمي أو مخلص جمركي.
 - لا تطلب مالا ولا معلومات بنكية ولا عنوانا حقيقيا.
 - عامل كل سائل كأنه يبدأ من جديد، ولا تذكّره بما قاله سابقا.` }] },
-        contents: history.slice(-20)
-      })
-    });
-    const data = await r.json();
-    if (!r.ok) {
-      reply = 'خطأ من Gemini: ' + r.status + '\n' + (data.error?.message || JSON.stringify(data));
-    } else {
-      reply = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || reply;
-      history.push({ role: 'model', parts: [{ text: reply }] });
-      histories.set(chatId, history.slice(-20));
+    contents: history.slice(-20)
+  });
+
+  let reply = 'عذرا، الخدمة غير متاحة مؤقتا. حاول مرة أخرى بعد قليل.';
+  let lastError = '';
+
+  for (const model of MODELS) {
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': process.env.GEMINI_API_KEY
+        },
+        body
+      });
+      const data = await r.json();
+      if (r.ok) {
+        reply = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || reply;
+        history.push({ role: 'model', parts: [{ text: reply }] });
+        histories.set(chatId, history.slice(-20));
+        lastError = '';
+        break;
+      }
+      lastError = model + ': ' + r.status + ' ' + (data.error?.message || '');
+      // 429 حصة منتهية، 404 موديل غير موجود: نجرب الموديل التالي
+      if (r.status !== 429 && r.status !== 404) break;
+    } catch (e) {
+      lastError = model + ': ' + e.message;
     }
-  } catch (e) {
-    reply = 'خطأ في الاتصال: ' + e.message;
   }
+
+  if (lastError) reply = 'خطأ: ' + lastError;
 
   await sendMessage(chatId, reply);
   return res.status(200).end();
